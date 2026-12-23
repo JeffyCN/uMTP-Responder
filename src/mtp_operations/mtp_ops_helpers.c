@@ -25,6 +25,7 @@
 
 #include "buildconf.h"
 
+#include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
 #include <pthread.h>
@@ -48,11 +49,15 @@ mtp_size send_file_data( mtp_ctx * ctx, fs_entry * entry,mtp_offset offset, mtp_
 	int ofs;
 	mtp_size blocksize;
 	mtp_size ContainerLength;
-	int file,bytes_read;
+	int file,bytes_read,valid_bytes;
 	mtp_offset buf_index;
 	int io_buffer_index;
 	int first_part_size;
+	int header_sent;
 	unsigned char * usb_buffer_ptr;
+
+	header_sent = 0;
+	ctx->usb_wr_aborted = 0;
 
 	if( !ctx->read_file_buffer )
 	{
@@ -93,7 +98,12 @@ mtp_size send_file_data( mtp_ctx * ctx, fs_entry * entry,mtp_offset offset, mtp_
 	file = entry_open(ctx->fs_db, entry, O_RDONLY | O_LARGEFILE, 0);
 	if( file != -1 )
 	{
+#ifdef POSIX_FADV_SEQUENTIAL
+		if( actualsize > 0 )
+			(void)posix_fadvise(file, (off_t)offset, (off_t)actualsize, POSIX_FADV_SEQUENTIAL);
+#endif
 		ctx->transferring_file_data = 1;
+		valid_bytes = 0;
 
 		j = 0;
 		do
@@ -103,54 +113,102 @@ mtp_size send_file_data( mtp_ctx * ctx, fs_entry * entry,mtp_offset offset, mtp_
 			else
 				blocksize = actualsize - j;
 
-			// Is the target page loaded ?
-			if( buf_index != ((offset + j) & ~((mtp_offset)(ctx->read_file_buffer_size-1))) )
+			if( blocksize > 0 )
 			{
-				bytes_read = entry_read(ctx->fs_db, entry, ctx->read_file_buffer, ((offset + j) & ~((mtp_offset)(ctx->read_file_buffer_size-1))) , (mtp_size)ctx->read_file_buffer_size);
-				if( bytes_read < 0 )
+				mtp_offset page_offset = (offset + j) & ~((mtp_offset)(ctx->read_file_buffer_size - 1));
+
+				// Is the target page loaded ?
+				if( buf_index != page_offset )
 				{
-					entry_close( ctx->fs_db, entry );
-					return -1;
+					bytes_read = entry_read(ctx->fs_db, entry, ctx->read_file_buffer, page_offset, (mtp_size)ctx->read_file_buffer_size);
+					if( bytes_read < 0 )
+					{
+						if( header_sent )
+						{
+							ctx->usb_wr_aborted = 1;
+							stall_usb_in(ctx->usb_ctx);
+						}
+						ctx->transferring_file_data = 0;
+						entry_close( ctx->fs_db, entry );
+						return -1;
+					}
+
+					buf_index = page_offset;
+					valid_bytes = bytes_read;
 				}
 
-				buf_index = ((offset + j) & ~((mtp_offset)(ctx->read_file_buffer_size-1)));
-			}
+				io_buffer_index = (offset + j) & (mtp_offset)(ctx->read_file_buffer_size - 1);
 
-			io_buffer_index = (offset + j) & (mtp_offset)(ctx->read_file_buffer_size-1);
-
-			// Is a new page needed ?
-			if( io_buffer_index + blocksize < ctx->read_file_buffer_size )
-			{
-				// No, just use the io buffer
-
-				if( !ofs )
+				// Is a new page needed ?
+				if( (mtp_size)io_buffer_index + blocksize <= (mtp_size)ctx->read_file_buffer_size )
 				{
-					// Use the I/O buffer directly
-					usb_buffer_ptr = (unsigned char *)&ctx->read_file_buffer[io_buffer_index];
+					if( (mtp_size)io_buffer_index + blocksize > (mtp_size)valid_bytes )
+					{
+						PRINT_ERROR("send_file_data : Short read (%d < %" PRId64 ")", valid_bytes, (mtp_size)io_buffer_index + blocksize);
+						if( header_sent )
+						{
+							ctx->usb_wr_aborted = 1;
+							stall_usb_in(ctx->usb_ctx);
+						}
+						ctx->transferring_file_data = 0;
+						entry_close( ctx->fs_db, entry );
+						return -1;
+					}
+
+					// No, just use the io buffer
+					if( !ofs )
+					{
+						// Use the I/O buffer directly
+						usb_buffer_ptr = (unsigned char *)&ctx->read_file_buffer[io_buffer_index];
+					}
+					else
+					{
+						memcpy(&ctx->wrbuffer[ofs], &ctx->read_file_buffer[io_buffer_index], blocksize );
+						usb_buffer_ptr = (unsigned char *)&ctx->wrbuffer[0];
+					}
 				}
 				else
 				{
-					memcpy(&ctx->wrbuffer[ofs], &ctx->read_file_buffer[io_buffer_index], blocksize );
+					// Yes, new page needed. Get the first part in the io buffer and load a new page to get the remaining data.
+					first_part_size = ctx->read_file_buffer_size - io_buffer_index;
+					if( io_buffer_index > valid_bytes || (mtp_size)io_buffer_index + first_part_size > (mtp_size)valid_bytes )
+					{
+						PRINT_ERROR("send_file_data : Short read before page boundary (%d < %" PRId64 ")", valid_bytes, (mtp_size)io_buffer_index + first_part_size);
+						if( header_sent )
+						{
+							ctx->usb_wr_aborted = 1;
+							stall_usb_in(ctx->usb_ctx);
+						}
+						ctx->transferring_file_data = 0;
+						entry_close( ctx->fs_db, entry );
+						return -1;
+					}
+
+					memcpy(&ctx->wrbuffer[ofs], &ctx->read_file_buffer[io_buffer_index], first_part_size );
+
+					buf_index += (mtp_offset)ctx->read_file_buffer_size;
+					bytes_read = entry_read(ctx->fs_db, entry, ctx->read_file_buffer, buf_index, ctx->read_file_buffer_size);
+					if( bytes_read < 0 || (mtp_size)bytes_read < blocksize - first_part_size )
+					{
+						PRINT_ERROR("send_file_data : Short read after page boundary (%d < %" PRId64 ")", bytes_read, blocksize - first_part_size);
+						if( header_sent )
+						{
+							ctx->usb_wr_aborted = 1;
+							stall_usb_in(ctx->usb_ctx);
+						}
+						ctx->transferring_file_data = 0;
+						entry_close( ctx->fs_db, entry );
+						return -1;
+					}
+					valid_bytes = bytes_read;
+
+					memcpy(&ctx->wrbuffer[ofs + first_part_size], &ctx->read_file_buffer[0], blocksize - first_part_size );
+
 					usb_buffer_ptr = (unsigned char *)&ctx->wrbuffer[0];
 				}
 			}
 			else
 			{
-				// Yes, new page needed. Get the first part in the io buffer and the load a new page to get the remaining data.
-				first_part_size = blocksize - ( ( io_buffer_index + blocksize ) - (mtp_size)ctx->read_file_buffer_size);
-
-				memcpy(&ctx->wrbuffer[ofs], &ctx->read_file_buffer[io_buffer_index], first_part_size  );
-
-				buf_index += (mtp_offset)ctx->read_file_buffer_size;
-				bytes_read = entry_read(ctx->fs_db, entry, ctx->read_file_buffer, buf_index , ctx->read_file_buffer_size);
-				if( bytes_read < 0 )
-				{
-					entry_close( ctx->fs_db, entry );
-					return -1;
-				}
-
-				memcpy(&ctx->wrbuffer[ofs + first_part_size], &ctx->read_file_buffer[0], blocksize - first_part_size );
-
 				usb_buffer_ptr = (unsigned char *)&ctx->wrbuffer[0];
 			}
 
@@ -161,9 +219,33 @@ mtp_size send_file_data( mtp_ctx * ctx, fs_entry * entry,mtp_offset offset, mtp_
 
 			if( !ctx->cancel_req )
 			{
-
-				write_usb(ctx->usb_ctx, EP_DESCRIPTOR_IN, usb_buffer_ptr, ofs);
-
+				int saved_err;
+				int wr_ret = write_usb(ctx->usb_ctx, EP_DESCRIPTOR_IN, usb_buffer_ptr, ofs);
+				if( wr_ret != ofs )
+				{
+					saved_err = errno;
+					PRINT_ERROR("send_file_data : write_usb failed (%d != %d)", wr_ret, ofs);
+					ctx->usb_wr_aborted = 1;
+					ctx->transferring_file_data = 0;
+					entry_close( ctx->fs_db, entry );
+					if( ctx->cancel_req )
+					{
+						if( !pthread_mutex_lock( &ctx->cancel_mutex ) )
+						{
+							ctx->cancel_req = 0;
+							pthread_mutex_unlock( &ctx->cancel_mutex );
+						}
+						return -2;
+					}
+					if( wr_ret >= 0 ||
+					    (saved_err != ESHUTDOWN && saved_err != ENODEV &&
+					     saved_err != ECONNRESET && saved_err != EPIPE) )
+					{
+						stall_usb_in(ctx->usb_ctx);
+					}
+					return -1;
+				}
+				header_sent = 1;
 			}
 
 			ofs = 0;

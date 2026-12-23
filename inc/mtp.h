@@ -33,6 +33,8 @@ extern volatile sig_atomic_t shutdown_requested;
 #define MAX_STORAGE_NB 16
 #define MAX_CFG_STRING_SIZE 512
 
+#define MTP_CMD_MAX_RD_SIZE 4096
+
 #pragma pack(1)
 
 typedef struct _MTP_PACKET_HEADER
@@ -159,11 +161,20 @@ typedef struct mtp_ctx_
 
 	volatile int cancel_req;
 	volatile int transferring_file_data;
+	volatile int usb_wr_aborted;
 
 	pthread_mutexattr_t cancel_mutex_attr;
 	pthread_mutex_t cancel_mutex;
 
 }mtp_ctx;
+
+static inline int mtp_cmd_rd_size(const mtp_ctx * ctx)
+{
+	if( ctx->usb_rd_buffer_max_size > MTP_CMD_MAX_RD_SIZE )
+		return MTP_CMD_MAX_RD_SIZE;
+
+	return ctx->usb_rd_buffer_max_size;
+}
 
 mtp_ctx * mtp_init_responder();
 

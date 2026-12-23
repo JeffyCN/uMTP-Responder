@@ -762,18 +762,30 @@ int entry_open(fs_handles_db * db, fs_entry * entry, int flags, mode_t mode)
 
 int entry_read(fs_handles_db * db, fs_entry * entry, unsigned char * buffer_out, mtp_offset offset, mtp_size size)
 {
-	int totalread;
+	mtp_size totalread = 0;
+	ssize_t ret;
 
-	if( entry->file_descriptor != -1 )
+	(void)db;
+
+	if( !entry || entry->file_descriptor == -1 || !buffer_out || size <= 0 )
+		return 0;
+
+	while( totalread < size )
 	{
-		lseek64(entry->file_descriptor, offset, SEEK_SET);
-
-		totalread = read( entry->file_descriptor, buffer_out, size );
-
-		return totalread;
+		ret = pread64( entry->file_descriptor, buffer_out + totalread,
+			       (size_t)(size - totalread), (off64_t)(offset + totalread) );
+		if( ret < 0 )
+		{
+			if( errno == EINTR )
+				continue;
+			return -1;
+		}
+		if( ret == 0 )
+			break;
+		totalread += ret;
 	}
 
-	return 0;
+	return (int)totalread;
 }
 
 void entry_close(fs_handles_db * db, fs_entry * entry)

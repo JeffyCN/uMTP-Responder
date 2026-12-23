@@ -73,7 +73,7 @@ uint32_t mtp_op_GetObject(mtp_ctx * ctx,MTP_PACKET_HEADER * mtp_packet_hdr, int 
 		}
 		else
 		{
-			if(actualsize == -2)
+			if(actualsize == -2 || ctx->usb_wr_aborted)
 				response_code = MTP_RESPONSE_NO_RESPONSE;
 			else
 				response_code = MTP_RESPONSE_INCOMPLETE_TRANSFER;

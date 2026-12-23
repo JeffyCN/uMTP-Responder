@@ -80,8 +80,14 @@ int read_usb(usb_gadget * ctx, unsigned char * buffer, int maxsize)
 	int ret;
 
 	ret = -1;
-	if(ctx->ep_handles[EP_DESCRIPTOR_OUT] >= 0 && maxsize && buffer)
+	if(ctx && ctx->ep_handles[EP_DESCRIPTOR_OUT] >= 0 && maxsize && buffer)
 	{
+		if (!is_usb_up(ctx))
+		{
+			errno = ESHUTDOWN;
+			return -1;
+		}
+
 		ret = read (ctx->ep_handles[EP_DESCRIPTOR_OUT], buffer, maxsize);
 	}
 
@@ -96,10 +102,15 @@ int write_usb(usb_gadget * ctx, int channel, unsigned char * buffer, int size)
 #endif
 
 	ret = -1;
-	if ( channel < EP_NB_OF_DESCRIPTORS )
+	if ( ctx && channel < EP_NB_OF_DESCRIPTORS )
 	{
 		if(ctx->ep_handles[channel] >= 0 && buffer && !mtp_context->cancel_req)
 		{
+			if (!is_usb_up(ctx))
+			{
+				errno = ESHUTDOWN;
+				return -1;
+			}
 
 #ifdef CONFIG_USB_NON_BLOCKING_WRITE
 			fcntl(ctx->ep_handles[channel], F_SETFL, fcntl(ctx->ep_handles[channel], F_GETFL) | O_NONBLOCK);
@@ -109,16 +120,13 @@ int write_usb(usb_gadget * ctx, int channel, unsigned char * buffer, int size)
 				pfd.events = POLLOUT;
 
 				ret = poll(&pfd, 1, 2000);
-				if(ret>0 && !mtp_context->cancel_req)
+				if(ret>0 && !mtp_context->cancel_req && is_usb_up(ctx))
 				{
 					ret = write (ctx->ep_handles[channel], buffer, size);
 				}
-			}while( ret < 0 && ( (errno == EAGAIN) || (errno == EWOULDBLOCK) ) && !mtp_context->cancel_req );
+			}while( ret < 0 && ( (errno == EAGAIN) || (errno == EWOULDBLOCK) ) && !mtp_context->cancel_req && is_usb_up(ctx) );
 			fcntl(ctx->ep_handles[channel], F_SETFL, fcntl(ctx->ep_handles[channel], F_GETFL) & ~O_NONBLOCK);
 #else
-			if (!is_usb_up(ctx))
-				return -1;
-
 			ret = write (ctx->ep_handles[channel], buffer, size);
 
 #endif
@@ -127,9 +135,19 @@ int write_usb(usb_gadget * ctx, int channel, unsigned char * buffer, int size)
 	return ret;
 }
 
+int stall_usb_in(usb_gadget * ctx)
+{
+	unsigned char dummy = 0;
+
+	if( !ctx || !is_usb_up(ctx) || ctx->ep_handles[EP_DESCRIPTOR_IN] < 0 )
+		return -1;
+
+	return read(ctx->ep_handles[EP_DESCRIPTOR_IN], &dummy, 1);
+}
+
 int is_usb_up(usb_gadget * ctx)
 {
-	if(ctx->stop)
+	if(!ctx || __atomic_load_n(&ctx->stop, __ATOMIC_ACQUIRE))
 		return 0;
 	else
 		return 1;
@@ -787,6 +805,16 @@ static void update_max_packet_size(usb_gadget * ctx)
 	PRINT_MSG("USB negotiated max packet size : %u bytes", mps);
 }
 
+static void * ffs_io_thread_wrapper(void * arg)
+{
+	usb_gadget * ctx = (usb_gadget *)arg;
+	void * ret;
+
+	ret = io_thread(arg);
+	__atomic_store_n(&ctx->io_running, 0, __ATOMIC_RELEASE);
+	return ret;
+}
+
 // Function FS mode handler
 int handle_ffs_ep0(usb_gadget * ctx)
 {
@@ -862,9 +890,14 @@ int handle_ffs_ep0(usb_gadget * ctx)
 				if (!status)
 				{
 					update_max_packet_size(ctx);
-					ctx->stop = 0;
+					__atomic_store_n(&ctx->stop, 0, __ATOMIC_RELEASE);
 					if( ctx->thread_not_started )
-						ctx->thread_not_started = pthread_create(&ctx->thread, NULL, io_thread, ctx);
+					{
+						__atomic_store_n(&ctx->io_running, 1, __ATOMIC_RELEASE);
+						ctx->thread_not_started = pthread_create(&ctx->thread, NULL, ffs_io_thread_wrapper, ctx);
+						if( ctx->thread_not_started )
+							__atomic_store_n(&ctx->io_running, 0, __ATOMIC_RELEASE);
+					}
 				}
 
 				break;
@@ -875,25 +908,47 @@ int handle_ffs_ep0(usb_gadget * ctx)
 				timeout.tv_usec = 0;
 
 				// Stop the main rx thread.
-				ctx->stop = 1;
+				__atomic_store_n(&ctx->stop, 1, __ATOMIC_RELEASE);
 				if( !ctx->thread_not_started )
 				{
-					if(mtp_context->transferring_file_data)
+					int wait_cnt = 0;
+
+					if(!pthread_mutex_lock(&mtp_context->cancel_mutex))
 					{
-						if(!pthread_mutex_lock(&mtp_context->cancel_mutex))
-						{
+						if(mtp_context->transferring_file_data)
 							mtp_context->cancel_req = 2;
-							pthread_kill(ctx->thread, SIGUSR1);
-							pthread_mutex_unlock(&mtp_context->cancel_mutex);
+						pthread_mutex_unlock(&mtp_context->cancel_mutex);
+					}
+
+					while( __atomic_load_n(&ctx->io_running, __ATOMIC_ACQUIRE) )
+					{
+						pthread_kill(ctx->thread, SIGUSR1);
+						if( wait_cnt < 250 )
+						{
+							usleep(2000);
+							if( ++wait_cnt == 250 )
+								PRINT_WARN("handle_ffs_ep0 : waiting for io_thread to finish");
 						}
-						usleep(1000);
+						else
+						{
+							usleep(10000);
+						}
 					}
 
 					pthread_join(ctx->thread, NULL);
+					__atomic_store_n(&ctx->io_running, 0, __ATOMIC_RELEASE);
 					ctx->thread_not_started = 1;
+
+					if(!pthread_mutex_lock(&mtp_context->cancel_mutex))
+					{
+						mtp_context->cancel_req = 0;
+						mtp_context->transferring_file_data = 0;
+						mtp_context->usb_wr_aborted = 0;
+						pthread_mutex_unlock(&mtp_context->cancel_mutex);
+					}
 				}
 				// But don't close the endpoints !
-				ctx->stop = 0;
+				__atomic_store_n(&ctx->stop, 0, __ATOMIC_RELEASE);
 
 				// Drop the file system db
 				if ( !pthread_mutex_lock( &mtp_context->inotify_mutex ) )

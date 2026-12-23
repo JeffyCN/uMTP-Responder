@@ -87,19 +87,19 @@ uint32_t mtp_op_GetPartialObject(mtp_ctx * ctx,MTP_PACKET_HEADER * mtp_packet_hd
 		{
 			ret_params[0] = actualsize & 0xFFFFFFFF;
 			*ret_params_size = sizeof(uint32_t);
+			*size = sz;
+			response_code = MTP_RESPONSE_OK;
 		}
 		else
 		{
-			if(actualsize == -2)
+			*size = sz;
+			if(actualsize == -2 || ctx->usb_wr_aborted)
 			{
 				pthread_mutex_unlock( &ctx->inotify_mutex );
 				return MTP_RESPONSE_NO_RESPONSE;
 			}
+			response_code = MTP_RESPONSE_INCOMPLETE_TRANSFER;
 		}
-
-		*size = sz;
-
-		response_code = MTP_RESPONSE_OK;
 	}
 	else
 	{

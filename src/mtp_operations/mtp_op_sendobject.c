@@ -23,13 +23,16 @@
  * @author Jean-François DEL NERO <Jean-Francois.DELNERO@viveris.fr>
  */
 
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include "buildconf.h"
 
+#include <errno.h>
 #include <inttypes.h>
 #include <pthread.h>
 #include <unistd.h>
 #include <fcntl.h>
-#include <pthread.h>
 #include <stdio.h>
 #include <sys/stat.h>
 
@@ -42,6 +45,28 @@
 
 #include "usb_gadget_fct.h"
 
+static int write_all(int fd, const unsigned char * buf, int len)
+{
+	int written = 0;
+	ssize_t ret;
+
+	while( written < len )
+	{
+		ret = write(fd, buf + written, (size_t)(len - written));
+		if( ret < 0 )
+		{
+			if( errno == EINTR )
+				continue;
+			return -1;
+		}
+		if( ret == 0 )
+			return -1;
+		written += (int)ret;
+	}
+
+	return written;
+}
+
 uint32_t mtp_op_SendObject(mtp_ctx * ctx,MTP_PACKET_HEADER * mtp_packet_hdr, int * size,uint32_t * ret_params, int * ret_params_size)
 {
 	uint32_t response_code;
@@ -51,6 +76,21 @@ uint32_t mtp_op_SendObject(mtp_ctx * ctx,MTP_PACKET_HEADER * mtp_packet_hdr, int
 	int flags;
 	mode_t mode;
 	int sz;
+	mtp_size remaining;
+	mtp_offset written_total;
+	off64_t end_off;
+	int unknown_size;
+	int write_err;
+	int read_err;
+	int saved_errno;
+#ifdef __linux__
+	int fallocated;
+#endif
+	int need_more;
+	int full_read;
+	int to_write;
+	int cmd_rd_max;
+	int rd_req;
 
 	if(!ctx->fs_db)
 		return MTP_RESPONSE_SESSION_NOT_OPEN;
@@ -103,47 +143,145 @@ uint32_t mtp_op_SendObject(mtp_ctx * ctx,MTP_PACKET_HEADER * mtp_packet_hdr, int
 
 						lseek64(file, ctx->SendObjInfoOffset, SEEK_SET);
 
-						sz = *size - sizeof(MTP_PACKET_HEADER);
+						remaining = ctx->SendObjInfoSize;
+						written_total = 0;
+						unknown_size = 0;
+						write_err = 0;
+						read_err = 0;
+						saved_errno = 0;
+#ifdef __linux__
+						fallocated = 0;
+#endif
+						need_more = 0;
+						full_read = 0;
+
+						if( mtp_packet_hdr->code != MTP_OPERATION_SEND_PARTIAL_OBJECT )
+						{
+							if( remaining == (mtp_size)0xFFFFFFFF )
+							{
+								unknown_size = 1;
+							}
+							else if( remaining == 0 && mtp_packet_hdr->length > sizeof(MTP_PACKET_HEADER) )
+							{
+								if( mtp_packet_hdr->length == 0xFFFFFFFF )
+									unknown_size = 1;
+								else
+									remaining = (mtp_size)mtp_packet_hdr->length - (mtp_size)sizeof(MTP_PACKET_HEADER);
+							}
+
+#ifdef __linux__
+							if( !unknown_size && ctx->SendObjInfoOffset >= 0 &&
+							    remaining > 0 && remaining < (mtp_size)0xFFFFFFFF )
+							{
+								if( fallocate64(file, 0, (off64_t)ctx->SendObjInfoOffset, (off64_t)remaining) == 0 )
+									fallocated = 1;
+							}
+#endif
+						}
+
+						cmd_rd_max = mtp_cmd_rd_size(ctx);
+						sz = *size - (int)sizeof(MTP_PACKET_HEADER);
+						full_read = (*size >= cmd_rd_max);
 						tmp_ptr = ((unsigned char*)mtp_packet_hdr) ;
 						tmp_ptr += sizeof(MTP_PACKET_HEADER);
 
-						if(sz > 0)
+						if( sz > 0 )
 						{
-							if( write(file, tmp_ptr, sz) != sz)
+							to_write = (!unknown_size && (mtp_size)sz > remaining) ? (int)remaining : sz;
+							if( to_write > 0 && write_all(file, tmp_ptr, to_write) < 0 )
 							{
-								// TODO : Handle this error case properly
+								saved_errno = errno;
+								write_err = 1;
+								PRINT_ERROR("mtp_op_SendObject : write failed (%m)");
 							}
+							else
+							{
+								written_total += to_write;
+								if( !unknown_size )
+									remaining -= to_write;
+							}
+						}
 
-							ctx->SendObjInfoSize -= sz;
+						if( !write_err && !ctx->cancel_req )
+						{
+							if( !unknown_size )
+								need_more = (remaining > 0) || full_read;
+							else
+								need_more = full_read ||
+									    (sz == 0 && mtp_packet_hdr->length > sizeof(MTP_PACKET_HEADER));
 						}
 
 						tmp_ptr = ctx->rdbuffer2;
-						if( sz == ( ctx->usb_rd_buffer_max_size - sizeof(MTP_PACKET_HEADER) ) )
+						while( need_more && !ctx->cancel_req && !write_err && !read_err )
 						{
-							sz = ctx->usb_rd_buffer_max_size;
-						}
+							rd_req = (!unknown_size && remaining <= (mtp_size)cmd_rd_max)
+								 ? cmd_rd_max
+								 : ctx->usb_rd_buffer_max_size;
 
-						if( mtp_packet_hdr->code == MTP_OPERATION_SEND_PARTIAL_OBJECT && ctx->SendObjInfoSize )
-						{
-							sz = ctx->usb_rd_buffer_max_size;
-						}
+							errno = 0;
+							sz = read_usb(ctx->usb_ctx, ctx->rdbuffer2, rd_req);
 
-						while( ( sz == ctx->usb_rd_buffer_max_size ) && ( !ctx->cancel_req ) && ( sz >= 0 ) )
-						{
-							sz = read_usb(ctx->usb_ctx, ctx->rdbuffer2, ctx->usb_rd_buffer_max_size);
-
-							if( sz >= 0 )
+							if( sz < 0 )
 							{
-								if( write(file, tmp_ptr, sz) != sz)
+								if( !ctx->cancel_req )
 								{
-									// TODO : Handle this error case properly
+									if( errno == EINTR )
+										continue;
+									read_err = 1;
+									PRINT_ERROR("mtp_op_SendObject : read_usb failed (%m)");
 								}
-
-								ctx->SendObjInfoSize -= sz;
+								break;
 							}
-						};
 
-						entry->size = lseek64(file, 0, SEEK_END);
+							if( sz == 0 )
+							{
+								if( !unknown_size && remaining > 0 )
+									read_err = 1;
+								break;
+							}
+
+							if( !unknown_size && remaining == 0 )
+							{
+								read_err = 1;
+								break;
+							}
+
+							full_read = (sz == rd_req);
+							to_write = (!unknown_size && (mtp_size)sz > remaining) ? (int)remaining : sz;
+							if( write_all(file, tmp_ptr, to_write) < 0 )
+							{
+								saved_errno = errno;
+								write_err = 1;
+								PRINT_ERROR("mtp_op_SendObject : write failed (%m)");
+								break;
+							}
+
+							written_total += to_write;
+							if( !unknown_size )
+							{
+								remaining -= to_write;
+								need_more = (remaining > 0) || full_read;
+							}
+							else
+							{
+								need_more = full_read;
+							}
+						}
+
+						if( !unknown_size )
+							ctx->SendObjInfoSize = remaining;
+
+#ifdef __linux__
+						if( fallocated && (write_err || read_err || ctx->cancel_req) )
+						{
+							if( ftruncate64(file, (off64_t)(ctx->SendObjInfoOffset + written_total)) != 0 )
+								PRINT_WARN("mtp_op_SendObject : ftruncate failed (%m)");
+						}
+#endif
+
+						end_off = lseek64(file, 0, SEEK_END);
+						if( end_off >= 0 )
+							entry->size = end_off;
 
 						ctx->transferring_file_data = 0;
 
@@ -159,7 +297,12 @@ uint32_t mtp_op_SendObject(mtp_ctx * ctx,MTP_PACKET_HEADER * mtp_packet_hdr, int
 							return MTP_RESPONSE_NO_RESPONSE;
 						}
 
-						response_code = MTP_RESPONSE_OK;
+						if( write_err )
+							response_code = (saved_errno == ENOSPC) ? MTP_RESPONSE_STORAGE_FULL : MTP_RESPONSE_GENERAL_ERROR;
+						else if( read_err )
+							response_code = MTP_RESPONSE_INCOMPLETE_TRANSFER;
+						else
+							response_code = MTP_RESPONSE_OK;
 					}
 				}
 				else

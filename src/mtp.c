@@ -676,7 +676,7 @@ int mtp_incoming_packet(mtp_ctx * ctx)
 	if(!ctx)
 		return 0;
 
-	size = read_usb(ctx->usb_ctx, ctx->rdbuffer, ctx->usb_rd_buffer_max_size);
+	size = read_usb(ctx->usb_ctx, ctx->rdbuffer, mtp_cmd_rd_size(ctx));
 
 	if(size>=0)
 	{

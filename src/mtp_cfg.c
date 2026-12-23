@@ -27,6 +27,7 @@
 
 #include <errno.h>
 #include <inttypes.h>
+#include <limits.h>
 #include <pthread.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -462,15 +463,24 @@ static int get_hex_param(mtp_ctx * context, char * line,int cmd)
 			break;
 
 			case USBMAXRDBUFFERSIZE_CMD:
-				context->usb_rd_buffer_max_size = param_value & (~(512-1));
+				if( param_value <= (unsigned long)INT_MAX )
+					context->usb_rd_buffer_max_size = (int)param_value;
+				else
+					PRINT_WARN("Bad usb_max_rd_buffer_size value !");
 			break;
 
 			case USBMAXWRBUFFERSIZE_CMD:
-				context->usb_wr_buffer_max_size = param_value & (~(512-1));
+				if( param_value <= (unsigned long)INT_MAX )
+					context->usb_wr_buffer_max_size = (int)param_value;
+				else
+					PRINT_WARN("Bad usb_max_wr_buffer_size value !");
 			break;
 
 			case READBUFFERSIZE_CMD:
-				context->read_file_buffer_size = param_value;
+				if( param_value <= (unsigned long)INT_MAX )
+					context->read_file_buffer_size = (int)param_value;
+				else
+					PRINT_WARN("Bad read_buffer_cache_size value !");
 			break;
 
 			case USBFUNCTIONFSMODE_CMD:
@@ -801,6 +811,109 @@ static void load_config_dir(mtp_ctx * context, const char * conffile)
 	free(namelist);
 }
 
+#define MAX_USB_BUFFER_SIZE       (512 * 1024)
+#define MAX_READ_FILE_BUFFER_SIZE (16 * 1024 * 1024)
+
+static int round_down_pow2(int val)
+{
+	int p = 1;
+
+	while( p <= val / 2 )
+		p <<= 1;
+
+	return p;
+}
+
+static int validate_usb_buf_size(const char * name, int val, int default_val)
+{
+	int align;
+
+	if( val < 512 )
+	{
+		PRINT_WARN("Invalid %s (0x%X), using default 0x%X", name, val, default_val);
+		return default_val;
+	}
+
+	if( val > MAX_USB_BUFFER_SIZE )
+	{
+		PRINT_WARN("Clamping %s from 0x%X down to max 0x%X",
+			   name, val, MAX_USB_BUFFER_SIZE);
+		val = MAX_USB_BUFFER_SIZE;
+	}
+
+	align = (val >= 1024) ? 1024 : 512;
+	if( val & (align - 1) )
+	{
+		int aligned = val & ~(align - 1);
+
+		PRINT_WARN("Aligning %s from 0x%X down to 0x%X", name, val, aligned);
+		return aligned;
+	}
+
+	return val;
+}
+
+int mtp_validate_buffer_sizes(mtp_ctx * context)
+{
+	int adjusted = 0;
+	int val;
+
+	if( !context )
+		return -1;
+
+	if( context->read_file_buffer_size < 1024 )
+	{
+		PRINT_WARN("Invalid read_buffer_cache_size (0x%X), using default 0x%X",
+			   context->read_file_buffer_size, CONFIG_READ_FILE_BUFFER_SIZE);
+		context->read_file_buffer_size = CONFIG_READ_FILE_BUFFER_SIZE;
+		adjusted++;
+	}
+	else if( context->read_file_buffer_size > MAX_READ_FILE_BUFFER_SIZE )
+	{
+		PRINT_WARN("Clamping read_buffer_cache_size from 0x%X down to max 0x%X",
+			   context->read_file_buffer_size, MAX_READ_FILE_BUFFER_SIZE);
+		context->read_file_buffer_size = MAX_READ_FILE_BUFFER_SIZE;
+		adjusted++;
+	}
+	else if( context->read_file_buffer_size & (context->read_file_buffer_size - 1) )
+	{
+		val = round_down_pow2(context->read_file_buffer_size);
+		PRINT_WARN("Rounding read_buffer_cache_size from 0x%X down to power of two 0x%X",
+			   context->read_file_buffer_size, val);
+		context->read_file_buffer_size = val;
+		adjusted++;
+	}
+
+	val = validate_usb_buf_size("usb_max_rd_buffer_size",
+				    context->usb_rd_buffer_max_size,
+				    CONFIG_MAX_RX_USB_BUFFER_SIZE);
+	if( val != context->usb_rd_buffer_max_size )
+	{
+		context->usb_rd_buffer_max_size = val;
+		adjusted++;
+	}
+
+	val = validate_usb_buf_size("usb_max_wr_buffer_size",
+				    context->usb_wr_buffer_max_size,
+				    CONFIG_MAX_TX_USB_BUFFER_SIZE);
+	if( val != context->usb_wr_buffer_max_size )
+	{
+		context->usb_wr_buffer_max_size = val;
+		adjusted++;
+	}
+
+	if( context->usb_wr_buffer_max_size >= context->read_file_buffer_size )
+	{
+		val = context->read_file_buffer_size / 2;
+		PRINT_WARN("Clamping usb_max_wr_buffer_size (0x%X) below read_buffer_cache_size (0x%X) to 0x%X",
+			   context->usb_wr_buffer_max_size, context->read_file_buffer_size, val);
+		context->usb_wr_buffer_max_size = val;
+		adjusted++;
+	}
+
+	return adjusted;
+}
+
 int mtp_load_config_file(mtp_ctx * context, const char * conffile)
 {
 	int err = 0;
@@ -850,6 +963,8 @@ int mtp_load_config_file(mtp_ctx * context, const char * conffile)
 	}
 
 	load_config_dir(context, conffile);
+
+	mtp_validate_buffer_sizes(context);
 
 	PRINT_MSG("USB Device path : %s",context->usb_cfg.usb_device_path);
 	PRINT_MSG("USB In End point path : %s",context->usb_cfg.usb_endpoint_in);

@@ -251,6 +251,14 @@ void fill_ep_descriptor(mtp_ctx * ctx, usb_gadget * usbctx,struct usb_endpoint_d
 
 		ss_descriptor->ep_desc_comp.bLength = sizeof(struct usb_ss_ep_comp_descriptor);
 		ss_descriptor->ep_desc_comp.bDescriptorType = USB_DT_SS_ENDPOINT_COMP;
+		if(flags & EP_BULK_MODE)
+		{
+			uint8_t burst = ctx->usb_cfg.usb_ss_max_burst;
+
+			if(burst > 15)
+				burst = 15;
+			ss_descriptor->ep_desc_comp.bMaxBurst = burst;
+		}
 	}
 #endif
 

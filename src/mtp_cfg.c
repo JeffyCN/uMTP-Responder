@@ -25,6 +25,7 @@
 
 #include "buildconf.h"
 
+#include <errno.h>
 #include <inttypes.h>
 #include <pthread.h>
 #include <stdlib.h>
@@ -56,6 +57,7 @@ enum
 	USBPROTOCOL_CMD,
 	USBDEVVERSION_CMD,
 	USBMAXPACKETSIZE_CMD,
+	USBSSMAXBURST_CMD,
 	USBFUNCTIONFSMODE_CMD,
 	USBMAXRDBUFFERSIZE_CMD,
 	USBMAXWRBUFFERSIZE_CMD,
@@ -621,6 +623,40 @@ static int get_dec_param(mtp_ctx * context, char * line,int cmd)
 	return 0;
 }
 
+static int get_ss_max_burst_param(mtp_ctx * context, char * line, int cmd)
+{
+	int i, base;
+	char tmp_txt[MAX_CFG_STRING_SIZE];
+	char * end = NULL;
+	long param_value;
+
+	(void)cmd;
+
+	i = get_param(line, 1, tmp_txt);
+	if( i >= 0 )
+	{
+		base = (tmp_txt[0] == '0' && (tmp_txt[1] == 'x' || tmp_txt[1] == 'X')) ? 16 : 10;
+		errno = 0;
+		param_value = strtol(tmp_txt, &end, base);
+		if( end == tmp_txt || *end != '\0' || errno == ERANGE || param_value < 0 )
+		{
+			PRINT_WARN("Invalid usb_ss_max_burst value '%s', keeping %u",
+				   tmp_txt, context->usb_cfg.usb_ss_max_burst);
+		}
+		else if( param_value > 15 )
+		{
+			PRINT_WARN("Clamping usb_ss_max_burst %ld to 15", param_value);
+			context->usb_cfg.usb_ss_max_burst = 15;
+		}
+		else
+		{
+			context->usb_cfg.usb_ss_max_burst = (uint8_t)param_value;
+		}
+	}
+
+	return 0;
+}
+
 kw_list kwlist[] =
 {
 	{"storage",                get_storage_params, STORAGE_CMD},
@@ -631,6 +667,7 @@ kw_list kwlist[] =
 	{"usb_protocol",           get_hex_param,   USBPROTOCOL_CMD},
 	{"usb_dev_version",        get_hex_param,   USBDEVVERSION_CMD},
 	{"usb_max_packet_size",    get_hex_param,   USBMAXPACKETSIZE_CMD},
+	{"usb_ss_max_burst",       get_ss_max_burst_param, USBSSMAXBURST_CMD},
 	{"usb_max_rd_buffer_size", get_hex_param,   USBMAXRDBUFFERSIZE_CMD},
 	{"usb_max_wr_buffer_size", get_hex_param,   USBMAXWRBUFFERSIZE_CMD},
 	{"read_buffer_cache_size", get_hex_param,   READBUFFERSIZE_CMD},
@@ -791,6 +828,7 @@ int mtp_load_config_file(mtp_ctx * context, const char * conffile)
 	context->usb_cfg.usb_protocol        = USB_DEV_PROTOCOL;
 	context->usb_cfg.usb_dev_version     = USB_DEV_VERSION;
 	context->usb_cfg.usb_max_packet_size = MAX_PACKET_SIZE;
+	context->usb_cfg.usb_ss_max_burst    = USB_SS_MAX_BURST;
 	context->usb_cfg.usb_functionfs_mode = USB_FFS_MODE;
 
 	context->usb_cfg.wait_connection = 0;
@@ -818,6 +856,7 @@ int mtp_load_config_file(mtp_ctx * context, const char * conffile)
 	PRINT_MSG("USB Out End point path : %s",context->usb_cfg.usb_endpoint_out);
 	PRINT_MSG("USB Event End point path : %s",context->usb_cfg.usb_endpoint_intin);
 	PRINT_MSG("USB Max packet size : 0x%X bytes",context->usb_cfg.usb_max_packet_size);
+	PRINT_MSG("USB SS max burst : %u",context->usb_cfg.usb_ss_max_burst);
 	PRINT_MSG("USB Max write buffer size : 0x%X bytes",context->usb_wr_buffer_max_size);
 	PRINT_MSG("USB Max read buffer size : 0x%X bytes",context->usb_rd_buffer_max_size);
 	PRINT_MSG("Read file buffer size : 0x%X bytes",context->read_file_buffer_size);

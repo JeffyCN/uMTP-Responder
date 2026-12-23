@@ -1,5 +1,5 @@
 CFLAGS += -I./inc -Wall
-LDFLAGS += -lpthread -lrt
+LDLIBS += -lpthread -lrt
 
 sources := $(wildcard src/*.c)
 objects := $(sources:src/%.c=obj/%.o)
@@ -16,7 +16,7 @@ endif
 
 ifeq ($(SYSTEMD), 1)
 	CFLAGS += -DSYSTEMD_NOTIFY
-	LDFLAGS += -lsystemd
+	LDLIBS += -lsystemd
 endif
 
 ifeq ($(USE_SYSLOG), 1)
@@ -30,7 +30,7 @@ endif
 all: umtprd
 
 umtprd: $(objects) $(ops_objects)
-	${CC} -o $@    $^ $(LDFLAGS)
+	${CC} -o $@    $^ $(LDFLAGS) $(LDLIBS)
 
 $(objects): obj/%.o: src/%.c | output_dir
 	${CC} -o $@ $^ -c $(CPPFLAGS) $(CFLAGS)

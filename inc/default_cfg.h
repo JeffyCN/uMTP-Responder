@@ -43,11 +43,11 @@
 
 #define USB_FFS_MODE 1
 
-#define USB_DEV     "/dev/ffs-mtp/ep0"
+#define USB_DEV     "/dev/usb-ffs/mtp/ep0"
 
-#define USB_EPIN    "/dev/ffs-mtp/ep1"
-#define USB_EPOUT   "/dev/ffs-mtp/ep2"
-#define USB_EPINTIN "/dev/ffs-mtp/ep3"
+#define USB_EPIN    "/dev/usb-ffs/mtp/ep1"
+#define USB_EPOUT   "/dev/usb-ffs/mtp/ep2"
+#define USB_EPINTIN "/dev/usb-ffs/mtp/ep3"
 
 #define MANUFACTURER "Viveris Technologies"
 #define PRODUCT      "The Viveris Product !"

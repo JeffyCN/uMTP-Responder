@@ -166,7 +166,7 @@ uint32_t mtp_op_GetObjectHandles(mtp_ctx * ctx,MTP_PACKET_HEADER * mtp_packet_hd
 
 				handle_index++;
 			}
-		}while( ofs >= 0 && ofs < ctx->max_packet_size && handle_index < nb_of_handles);
+		}while( ofs >= 0 && ofs < ctx->usb_wr_buffer_max_size && handle_index < nb_of_handles);
 
 		if(ofs < 0)
 			goto error;
@@ -174,7 +174,8 @@ uint32_t mtp_op_GetObjectHandles(mtp_ctx * ctx,MTP_PACKET_HEADER * mtp_packet_hd
 		PRINT_DEBUG_BUF(ctx->wrbuffer, ofs);
 
 		// Current usb packet full, need to send it.
-		write_usb(ctx->usb_ctx,EP_DESCRIPTOR_IN,ctx->wrbuffer,ofs);
+		if( write_usb(ctx->usb_ctx,EP_DESCRIPTOR_IN,ctx->wrbuffer,ofs) != ofs )
+			goto error;
 
 		ofs = 0;
 

@@ -754,6 +754,39 @@ end:
 	return 1;
 }
 
+static void update_max_packet_size(usb_gadget * ctx)
+{
+	uint32_t mps;
+
+	if(!mtp_context)
+		return;
+
+	mps = mtp_context->usb_cfg.usb_max_packet_size;
+
+#ifdef FUNCTIONFS_ENDPOINT_DESC
+	if(ctx->ep_handles[EP_DESCRIPTOR_IN] >= 0)
+	{
+		struct usb_endpoint_descriptor desc;
+
+		memset(&desc, 0, sizeof(desc));
+		if(ioctl(ctx->ep_handles[EP_DESCRIPTOR_IN], FUNCTIONFS_ENDPOINT_DESC, &desc) == 0)
+		{
+			uint16_t real_mps = le16toh(desc.wMaxPacketSize) & 0x07ff;
+
+			if(real_mps)
+				mps = real_mps;
+		}
+		else
+		{
+			PRINT_WARN("FUNCTIONFS_ENDPOINT_DESC failed (%m), using configured max packet size %u", mps);
+		}
+	}
+#endif
+
+	mtp_context->max_packet_size = mps;
+	PRINT_MSG("USB negotiated max packet size : %u bytes", mps);
+}
+
 // Function FS mode handler
 int handle_ffs_ep0(usb_gadget * ctx)
 {
@@ -828,6 +861,7 @@ int handle_ffs_ep0(usb_gadget * ctx)
 
 				if (!status)
 				{
+					update_max_packet_size(ctx);
 					ctx->stop = 0;
 					if( ctx->thread_not_started )
 						ctx->thread_not_started = pthread_create(&ctx->thread, NULL, io_thread, ctx);

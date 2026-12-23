@@ -455,7 +455,9 @@ int parse_incoming_dataset(mtp_ctx * ctx,void * datain,int size,uint32_t * newha
 int check_and_send_USB_ZLP(mtp_ctx * ctx , int size)
 {
 	// USB ZLP needed ?
-	if( (size >= ctx->max_packet_size) && !(size % ctx->max_packet_size) )
+	if( ctx->max_packet_size && size > 0 &&
+	    (uint32_t)size >= ctx->max_packet_size &&
+	    !((uint32_t)size % ctx->max_packet_size) )
 	{
 		PRINT_DEBUG("%d bytes transfer ended - ZLP packet needed", size);
 

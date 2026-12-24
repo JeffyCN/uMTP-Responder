@@ -135,7 +135,7 @@ Optional drop-in files can be placed in `/etc/umtprd/umtprd.conf.d/*.conf` (the 
 
 ## How to launch it ?
 
-Once you have configured the correct settings in umtprd.conf, you can use umtprd_ffs.sh or umtprd_gfs.sh to launch it in FunctionFS/GadgetFS mode or use udev to launch the deamon when the usb device port is connected.
+Once you have configured the correct settings in umtprd.conf, you can use conf/umtprd-ffs.sh or umtprd_gfs.sh to launch it in FunctionFS/GadgetFS mode or use udev to launch the deamon when the usb device port is connected.
 
 ## Runtime operations
 
@@ -184,6 +184,14 @@ umtprd '-cmd:mount:"Storage name"'
 ```c
 umtprd '-cmd:unmount:"Storage name"'
 ```
+
+## Differences in the rk branch
+
+- SuperSpeed (`CONFIG_USB_SS_SUPPORT=1`) is enabled by default, with a `512 KiB` USB TX buffer, a `128 KiB` USB RX buffer (MTP commands are always read in 4 KiB chunks) and a `2 MiB` file read cache.
+- `usb_ss_max_burst` (0-15, default `15`, bulk endpoints only) sets SuperSpeed burst size; lower it (e.g. to `2`) on limited-FIFO controllers.
+- FunctionFS queries negotiated `wMaxPacketSize` via `FUNCTIONFS_ENDPOINT_DESC` after enable (`usb_max_packet_size` is a fallback).
+- File uploads preallocate space with `fallocate64` when supported by the filesystem.
+- Default FunctionFS endpoint paths use `/dev/usb-ffs/mtp/ep*`.
 
 ## License
 

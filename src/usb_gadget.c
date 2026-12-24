@@ -265,6 +265,7 @@ int init_ep(usb_gadget * ctx,int index,int ffs_mode)
 	int fd,ret;
 	void * descriptor_ptr;
 	int descriptor_size;
+	int is_ss = 0;
 
 	PRINT_DEBUG("Init end point %s (%d)",ctx->ep_path[index],index);
 	fd = open(ctx->ep_path[index], O_RDWR);
@@ -282,9 +283,10 @@ int init_ep(usb_gadget * ctx,int index,int ffs_mode)
 
 	if( ctx->usb_ffs_config )
 	{
-#if defined(CONFIG_USB_SS_SUPPORT)
+#if defined(CONFIG_USB_SS_SUPPORT) && !defined(OLD_FUNCTIONFS_DESCRIPTORS)
 		descriptor_ptr = (void *)&ctx->usb_ffs_config->ep_desc_ss;
 		descriptor_size = sizeof(ep_cfg_descriptor);
+		is_ss = 1;
 #elif defined(CONFIG_USB_HS_SUPPORT)
 		descriptor_ptr = (void *)&ctx->usb_ffs_config->ep_desc_hs;
 		descriptor_size = sizeof(struct usb_endpoint_descriptor_no_audio);
@@ -302,6 +304,7 @@ int init_ep(usb_gadget * ctx,int index,int ffs_mode)
 #if defined(CONFIG_USB_SS_SUPPORT)
 		descriptor_ptr = (void *)&ctx->usb_config->ep_desc_ss;
 		descriptor_size = sizeof(ep_cfg_descriptor);
+		is_ss = 1;
 #elif defined(CONFIG_USB_HS_SUPPORT)
 		descriptor_ptr = (void *)&ctx->usb_config->ep_desc_hs;
 		descriptor_size = sizeof(struct usb_endpoint_descriptor_no_audio);
@@ -315,39 +318,42 @@ int init_ep(usb_gadget * ctx,int index,int ffs_mode)
 #endif
 	}
 
-#if defined(CONFIG_USB_SS_SUPPORT)
-	switch(index)
+	if( is_ss )
 	{
-		case EP_DESCRIPTOR_IN:
-			memcpy(&ctx->ep_config[index]->ep_desc[0], &((SSEndPointsDesc*)descriptor_ptr)->ep_desc_in,descriptor_size);
-			memcpy(&ctx->ep_config[index]->ep_desc[1], &((SSEndPointsDesc*)descriptor_ptr)->ep_desc_in,descriptor_size);
-		break;
-		case EP_DESCRIPTOR_OUT:
-			memcpy(&ctx->ep_config[index]->ep_desc[0], &((SSEndPointsDesc*)descriptor_ptr)->ep_desc_out,descriptor_size);
-			memcpy(&ctx->ep_config[index]->ep_desc[1], &((SSEndPointsDesc*)descriptor_ptr)->ep_desc_out,descriptor_size);
-		break;
-		case EP_DESCRIPTOR_INT_IN:
-			memcpy(&ctx->ep_config[index]->ep_desc[0], &((SSEndPointsDesc*)descriptor_ptr)->ep_desc_int_in,descriptor_size);
-			memcpy(&ctx->ep_config[index]->ep_desc[1], &((SSEndPointsDesc*)descriptor_ptr)->ep_desc_int_in,descriptor_size);
-		break;
+		switch(index)
+		{
+			case EP_DESCRIPTOR_IN:
+				memcpy(&ctx->ep_config[index]->ep_desc[0], &((SSEndPointsDesc*)descriptor_ptr)->ep_desc_in,descriptor_size);
+				memcpy(&ctx->ep_config[index]->ep_desc[1], &((SSEndPointsDesc*)descriptor_ptr)->ep_desc_in,descriptor_size);
+			break;
+			case EP_DESCRIPTOR_OUT:
+				memcpy(&ctx->ep_config[index]->ep_desc[0], &((SSEndPointsDesc*)descriptor_ptr)->ep_desc_out,descriptor_size);
+				memcpy(&ctx->ep_config[index]->ep_desc[1], &((SSEndPointsDesc*)descriptor_ptr)->ep_desc_out,descriptor_size);
+			break;
+			case EP_DESCRIPTOR_INT_IN:
+				memcpy(&ctx->ep_config[index]->ep_desc[0], &((SSEndPointsDesc*)descriptor_ptr)->ep_desc_int_in,descriptor_size);
+				memcpy(&ctx->ep_config[index]->ep_desc[1], &((SSEndPointsDesc*)descriptor_ptr)->ep_desc_int_in,descriptor_size);
+			break;
+		}
 	}
-#else
-	switch(index)
+	else
 	{
-		case EP_DESCRIPTOR_IN:
-			memcpy(&ctx->ep_config[index]->ep_desc[0], &((EndPointsDesc*)descriptor_ptr)->ep_desc_in,descriptor_size);
-			memcpy(&ctx->ep_config[index]->ep_desc[1], &((EndPointsDesc*)descriptor_ptr)->ep_desc_in,descriptor_size);
-		break;
-		case EP_DESCRIPTOR_OUT:
-			memcpy(&ctx->ep_config[index]->ep_desc[0], &((EndPointsDesc*)descriptor_ptr)->ep_desc_out,descriptor_size);
-			memcpy(&ctx->ep_config[index]->ep_desc[1], &((EndPointsDesc*)descriptor_ptr)->ep_desc_out,descriptor_size);
-		break;
-		case EP_DESCRIPTOR_INT_IN:
-			memcpy(&ctx->ep_config[index]->ep_desc[0], &((EndPointsDesc*)descriptor_ptr)->ep_desc_int_in,descriptor_size);
-			memcpy(&ctx->ep_config[index]->ep_desc[1], &((EndPointsDesc*)descriptor_ptr)->ep_desc_int_in,descriptor_size);
-		break;
+		switch(index)
+		{
+			case EP_DESCRIPTOR_IN:
+				memcpy(&ctx->ep_config[index]->ep_desc[0], &((EndPointsDesc*)descriptor_ptr)->ep_desc_in,descriptor_size);
+				memcpy(&ctx->ep_config[index]->ep_desc[1], &((EndPointsDesc*)descriptor_ptr)->ep_desc_in,descriptor_size);
+			break;
+			case EP_DESCRIPTOR_OUT:
+				memcpy(&ctx->ep_config[index]->ep_desc[0], &((EndPointsDesc*)descriptor_ptr)->ep_desc_out,descriptor_size);
+				memcpy(&ctx->ep_config[index]->ep_desc[1], &((EndPointsDesc*)descriptor_ptr)->ep_desc_out,descriptor_size);
+			break;
+			case EP_DESCRIPTOR_INT_IN:
+				memcpy(&ctx->ep_config[index]->ep_desc[0], &((EndPointsDesc*)descriptor_ptr)->ep_desc_int_in,descriptor_size);
+				memcpy(&ctx->ep_config[index]->ep_desc[1], &((EndPointsDesc*)descriptor_ptr)->ep_desc_int_in,descriptor_size);
+			break;
+		}
 	}
-#endif
 
 	PRINT_DEBUG("init_ep (%d):",index);
 	PRINT_DEBUG_BUF(ctx->ep_config[index], sizeof(ep_cfg));
@@ -1063,7 +1069,7 @@ usb_gadget * init_usb_mtp_gadget(mtp_ctx * ctx)
 			fill_ep_descriptor(ctx, usbctx, &usbctx->usb_ffs_config->ep_desc_hs.ep_desc_int_in,3, EP_INT_MODE | EP_IN_DIR | EP_HS_MODE);
 #endif
 
-#ifdef CONFIG_USB_SS_SUPPORT
+#if defined(CONFIG_USB_SS_SUPPORT) && !defined(OLD_FUNCTIONFS_DESCRIPTORS)
 			usbctx->usb_ffs_config->ss_count = htole32(1 + (3*2));
 			fill_if_descriptor(ctx, usbctx, &usbctx->usb_ffs_config->ep_desc_ss.if_desc);
 			fill_ep_descriptor(ctx, usbctx, &usbctx->usb_ffs_config->ep_desc_ss.ep_desc_in,1, EP_BULK_MODE | EP_IN_DIR | EP_SS_MODE);

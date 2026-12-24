@@ -34,8 +34,8 @@ ln -s functions/ffs.mtp configs/c.1
 # Uncomment / Change the follow line to enable another usb gadget function
 #ln -s functions/acm.usb0 configs/c.1
 
-mkdir /dev/ffs-mtp
-mount -t functionfs mtp /dev/ffs-mtp
+mkdir -p /dev/usb-ffs/mtp
+mount -t functionfs mtp /dev/usb-ffs/mtp
 # Start the umtprd service
 umtprd &
 
